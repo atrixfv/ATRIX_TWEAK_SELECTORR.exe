@@ -1,0 +1,175 @@
+// ATRIX_TWEAK_SELECTOR.cs  –  .NET Framework 4.5 version
+// compiles with csc.exe that ships with Windows 7+ → no SDK needed
+#define NET4
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        // locate .NET 4.x csc
+        string csc = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "csc.exe");
+        if (!File.Exists(csc))
+            csc = @"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"; // Win7 fallback
+
+        string exe = Path.ChangeExtension(Application.ExecutablePath, ".exe");
+        bool ok = File.Exists(csc);
+        if (!ok || !File.Exists(exe) || new FileInfo(exe).Length < 5000)
+        {
+            if (!ok) { MessageBox.Show("This script needs .NET Framework 4.5 or higher.\nPlease install it and run again.", "ATRIX"); return; }
+            Process.Start(csc, $"\"/out:{exe}\" \"{Application.ExecutablePath}\"").WaitForExit();
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+            return;
+        }
+        Application.EnableVisualStyles();
+        Application.Run(new SelectorForm());
+    }
+}
+
+class SelectorForm : Form
+{
+    private FlowLayoutPanel flow;
+    private Button applyBtn;
+    private CheckBox cbTimer, cbMouse, cbNet, cbISLC, cbGPU, cbKB, cbBloom;
+
+    public SelectorForm()
+    {
+        Text = "ATRIX 0-DELUXE  –  Tweak Selector";
+        Size = new System.Drawing.Size(500, 600);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = System.Drawing.Color.FromArgb(30, 30, 30);
+        ForeColor = System.Drawing.Color.White;
+
+        flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, Padding = new Padding(20) };
+
+        AddHeader("System-Wide");
+        cbTimer = AddCheck("0.25 ms kernel timer + ISR merge (reboot)");
+        cbNet   = AddCheck("TCP nodelay (Fortnite ports)");
+        cbGPU   = AddCheck("GPU max-performance power plan");
+        cbISLC  = AddCheck("Auto-download ISLC");
+
+        AddHeader("Input");
+        cbMouse = AddCheck("8 000 Hz mouse poll");
+        cbKB    = AddCheck("1 000 Hz keyboard poll");
+
+        AddHeader("Visual");
+        cbBloom = AddCheck("Fortnite bloom reducer (reticle 65 %)");
+
+        applyBtn = new Button
+        {
+            Text = "APPLY SELECTED", Height = 45, Width = 200,
+            Font = new System.Drawing.Font("Consolas", 12),
+            BackColor = System.Drawing.Color.FromArgb(0, 170, 0), ForeColor = System.Drawing.Color.White
+        };
+        applyBtn.Click += ApplyClick;
+        flow.Controls.Add(applyBtn);
+        Controls.Add(flow);
+    }
+
+    void AddHeader(string txt)
+    {
+        var lbl = new Label { Text = txt, Font = new System.Drawing.Font("Consolas", 11, System.Drawing.FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 15, 0, 5), ForeColor = System.Drawing.Color.FromArgb(0, 170, 170) };
+        flow.Controls.Add(lbl);
+    }
+    CheckBox AddCheck(string txt)
+    {
+        var cb = new CheckBox { Text = txt, AutoSize = true, ForeColor = System.Drawing.Color.White, Margin = new Padding(20, 5, 0, 5) };
+        flow.Controls.Add(cb);
+        return cb;
+    }
+
+    void ApplyClick(object sender, EventArgs e)
+    {
+        if (!IsAdmin())
+        {
+            MessageBox.Show("Need Admin – will restart.");
+            Process.Start(new ProcessStartInfo(Application.ExecutablePath) { Verb = "runas" });
+            Application.Exit();
+            return;
+        }
+
+        if (cbTimer.Checked)  ApplyTimer();
+        if (cbNet.Checked)    ApplyNet();
+        if (cbGPU.Checked)    ApplyGPU();
+        if (cbISLC.Checked)   ApplyISLC();
+        if (cbMouse.Checked)  ApplyMouse();
+        if (cbKB.Checked)     ApplyKB();
+        if (cbBloom.Checked)  ApplyBloom();
+
+        MessageBox.Show("Done – reboot if timer was selected.", "ATRIX");
+    }
+
+    /* ---------- TWEAKS ---------- */
+    void ApplyTimer()
+    {
+        Run("bcdedit", "/set useplatformtick yes");
+        Run("bcdedit", "/set disabledynamictick yes");
+        Run("bcdedit", "/deletevalue useplatformclock");
+        NtSetTimer(0.25);
+    }
+    void ApplyNet()
+    {
+        Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters", "TcpAckFrequency", 1, RegistryValueKind.DWord);
+        Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters", "TCPNoDelay", 1, RegistryValueKind.DWord);
+    }
+    void ApplyGPU()
+    {
+        Run("powercfg", "-setacvalueindex SCHEME_CURRENT SUB_GRAPHICS GRAPHICSMAXPERF 1");
+        Run("powercfg", "-setactive SCHEME_CURRENT");
+    }
+    void ApplyISLC()
+    {
+        string islc = Path.GetTempPath() + "ISLC.exe";
+        if (!File.Exists(islc))
+            new System.Net.WebClient().DownloadFile("https://www.wagnardsoft.com/ISLC.exe", islc);
+        Process.Start(new ProcessStartInfo { FileName = islc, WindowStyle = ProcessWindowStyle.Minimized });
+    }
+    void ApplyMouse()
+    {
+        string inf = @"[Version]
+Signature=$WINDOWS NT$
+[Manufacturer]
+%ATRIX%=Standard,NTamd64
+[Standard.NTamd64]
+ATRIX_Inst=USB\VID_0000&PID_0000
+[ATRIX_Inst]
+Include=input.inf
+Needs=HID_Inst.NT
+AddReg=ATRIX_AddReg
+[ATRIX_AddReg]
+HKR,Device Parameters,PollingRate,0x00010001,1";
+        string path = Path.GetTempPath() + "ATRIX_8kHz.inf";
+        File.WriteAllText(path, inf);
+        Run("pnputil", "/add-driver \"" + path + "\" /install");
+    }
+    void ApplyKB()
+    {
+        foreach (var k in Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum").GetSubKeyNames())
+        {
+            using (var sk = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{k}\Device Parameters", true))
+                if (sk != null && sk.Name.Contains("HID"))
+                {
+                    sk.SetValue("PollRate", 1, RegistryValueKind.DWord);
+                    sk.SetValue("PollingRate", 1, RegistryValueKind.DWord);
+                }
+        }
+    }
+    void ApplyBloom()
+    {
+        string cfg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini");
+        if (!File.Exists(cfg)) { MessageBox.Show("Start Fortnite once first."); return; }
+        File.AppendAllText(cfg, "\r\n[/Script/FortniteGame.FortGameUserSettings]\r\nbDisableCameraShake=True\r\nReticleScale=0.65\r\nbUseReducedBloomAnimations=True\r\n");
+    }
+
+    /* ---------- HELPERS ---------- */
+    static bool IsAdmin() => new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+    static void Run(string file, string args) => Process.Start(new ProcessStartInfo { FileName = file, Arguments = args, CreateNoWindow = true, UseShellExecute = false }).WaitForExit();
+    [DllImport("ntdll.dll")] static extern uint NtSetTimerResolution(uint Desired, bool Set, out uint Current);
+    static void NtSetTimer(double ms) => NtSetTimerResolution((uint)(ms * 10000), true, out _);
+}
